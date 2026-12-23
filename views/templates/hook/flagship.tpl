@@ -22,11 +22,6 @@
 *  @license    https://opensource.org/licenses/MIT
 *
 *}
-<script type="text/javascript">
-	var orderId = "{$orderId|escape:'htmlall':'UTF-8'}";
-	var shipmentId = "{$shipmentFlag|escape:'htmlall':'UTF-8'}";
-</script>
-
 {if $isNew}
 	<a href="#" class="btn btn-default send_to_flagship" id="send_to_flagship"><i class="icon-truck"></i>Send To FlagShip</a>
 {elseif $isDeleted}
@@ -53,47 +48,30 @@
 		
 	{/if}
 	</div>
-	<div class="response"><img src="{$base_url|escape:'htmlall':'UTF-8'}img/loader.gif" alt="Loading..." id="loading-image"/>
-	</div>
-
 {/if}
+<div id="flagship-response"></div>
 <script>
-
-	var url = "{$module_dir|escape:'htmlall':'UTF-8'}shipping.php";
-	var action = 'prepare';
-	var msg = 'FlagShip Shipment: ';
-
-	$(document).ajaxStart(function(){
-		$("#loading-image").show();
-	});
-	$(document).ajaxStop(function(){
-		$("#loading-image").hide();
-	});
-
-	$(document).ready(function(){
-		$("#loading-image").hide();
-		$(".send_to_flagship").click(function(e){
-			if($(this).attr('id') == 'update_shipment'){
-				action = 'update';
-			}
-
-			e.preventDefault();
-
-			$.ajax({
-			  url : url,
-			  type : 'POST',
-			  data : {
-			  	order_id : orderId,
-			  	shipment_id : shipmentId,
-			  	action : action
-			  },
-
-			  success : function(response){
-			  	$(".response").html(response);
-			  	$("#send_to_flagship").hide();
-			  	return 0;
-			  }
-			});
-		});
-	});
+$(document).on('click', '.send_to_flagship', function(event) {
+    event.preventDefault();
+    var button = $(this);
+    if (button.hasClass('disabled')) {
+        return;
+    }
+    button.addClass('disabled');
+    $.post("{$flagshipAdminUrl|escape:'javascript'}", {
+        ajax: 1,
+        token: "{$flagshipToken|escape:'javascript'}",
+        order_id: "{$orderId|escape:'javascript'}",
+        action: this.id === 'update_shipment' ? 'update' : 'prepare'
+    }).done(function(response) {
+        $('#flagship-response').html(response);
+        if ($('#flagship-response .alert-success').length) {
+            $('#send_to_flagship').hide();
+        }
+    }).fail(function() {
+        $('#flagship-response').text('Unable to save this shipment.');
+    }).always(function() {
+        button.removeClass('disabled');
+    });
+});
 </script>

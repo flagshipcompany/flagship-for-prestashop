@@ -25,29 +25,22 @@
 
 <div class="panel">
 	<div class = "panel-heading"><i class="icon icon-archive"></i> Boxes (Units: {$units|escape:'htmlall':'UTF-8'})</div>
-	<div class = "panel-body">
+	<div class="panel-body" id="flagship-boxes">
     	{$boxes}
     </div>
 </div>
 <script>
-$(document).ready(function(){
-	var url = "{$module_dir|escape:'htmlall':'UTF-8'}deleteBox.php";
-	$(".delete").click(function(){
-	var id = $(this).parent().attr("id");
-
-			$.ajax({
-				url : url,
-				type : 'POST',
-				data : {
-					box_id : id
-				},
-
-				success : function(response){
-				  	$(".panel-body").html(response);
-				}
-			});
-
-	});
-
+$(document).on('click', '#flagship-boxes .delete', function(event) {
+    event.preventDefault();
+    $.post("{$flagshipAdminUrl|escape:'javascript'}", {
+        ajax: 1,
+        action: 'deleteBox',
+        token: "{$flagshipToken|escape:'javascript'}",
+        box_id: $(this).parent().attr('id')
+    }).done(function(response) {
+        $('#flagship-boxes').html(response);
+    }).fail(function() {
+        alert('Unable to delete this box.');
+    });
 });
 </script>

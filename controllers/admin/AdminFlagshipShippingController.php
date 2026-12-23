@@ -24,35 +24,97 @@
 *  International Registred Trademark & Property of PrestaShop SA
 */
 
-include _PS_MODULE_DIR_.'flagshipshipping/flagshipshipping.php';
+if (!defined('_PS_VERSION_')) {
+    exit;
+}
 
 class AdminFlagshipShippingController extends ModuleAdminController
 {
-
-    public function __construct()
+    public function postProcess()
     {
-        parent::__construct();
-        $this->bootstrap = true;
-        $this->id_lang = $this->context->language->id;
-        $this->default_form_language = $this->context->language->id;
+        $employee = $this->context->employee;
+        if (!$employee || !$employee->isLoggedBack() || !$this->module->active) {
+            $this->reject(403);
+        }
+
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$this->ajax) {
+            $this->reject(405);
+        }
+
+        if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'XMLHttpRequest' || !$this->checkToken()) {
+            $this->reject(403);
+        }
+
+        $action = $_POST['action'] ?? '';
+        if ($action === 'deleteBox') {
+            exit($this->deleteBox());
+        }
+
+        if (!in_array($action, ['prepare', 'update'], true)) {
+            $this->reject(400);
+        }
+
+        exit($this->processShipment($action));
     }
 
-    public function initContent()
+    protected function reject(int $status): void
     {
-        parent::initContent();
-        $template_file = _PS_MODULE_DIR_. 'flagshipshipping/views/templates/admin/convert.tpl';
-        $testEnv = Configuration::get('flagship_test_env');
-        $webUrl = SMARTSHIP_WEB_URL;
-        if($testEnv == 1){
-            $webUrl = SMARTSHIP_TEST_WEB_URL;
-        }
-        $this->context->smarty->assign(array(
-            'SMARTSHIP_WEB_URL' => $webUrl
-        ));
+        http_response_code($status);
+        exit;
+    }
 
-        $content = $this->context->smarty->fetch($template_file);
-        $this->context->smarty->assign(array(
-            'content' =>  $content,
-        ));
+    protected function positiveId(string $field): int
+    {
+        $id = filter_var($_POST[$field] ?? null, FILTER_VALIDATE_INT);
+        if (!$id || $id < 1) {
+            $this->reject(400);
+        }
+
+        return $id;
+    }
+
+    protected function deleteBox(): string
+    {
+        if (!$this->module->getPermission('configure')) {
+            $this->reject(403);
+        }
+
+        $id = $this->positiveId('box_id');
+        if (!Db::getInstance()->delete('flagship_boxes', 'id = '.$id)) {
+            $this->reject(500);
+        }
+
+        return '<div class="alert alert-success">Box deleted.</div>'.$this->module->getBoxesString();
+    }
+
+    protected function processShipment(string $action): string
+    {
+        $employee = $this->context->employee;
+        $rights = Profile::getProfileAccess($employee->id_profile, Tab::getIdFromClassName('AdminOrders'));
+        if (empty($rights['edit'])) {
+            $this->reject(403);
+        }
+
+        $orderId = $this->positiveId('order_id');
+        $order = new Order($orderId);
+        if (!Validate::isLoadedObject($order) || !$employee->hasAuthOnShop($order->id_shop)) {
+            $this->reject(404);
+        }
+
+        if (!in_array((int) $order->id_shop, Shop::getContextListShopID(), false)) {
+            $this->reject(403);
+        }
+
+        $token = Configuration::get('flagship_api_token', null, null, $order->id_shop);
+        if ($action === 'prepare') {
+            return $this->module->prepareShipment($token, $orderId);
+        }
+
+        $shipmentId = $this->module->getShipmentId($orderId);
+        if (!$shipmentId) {
+            $this->reject(409);
+        }
+
+        return $this->module->updateShipment($token, $orderId, $shipmentId);
     }
 }

@@ -24,22 +24,6 @@
  *  International Registered Trademark & Property of PrestaShop SA
  */
 
-include dirname(__FILE__).'/../../config/config.inc.php';
-include dirname(__FILE__).'/flagshipshipping.php';
-
-$flagship = new FlagshipShipping();
-$id_order = Tools::getValue('order_id');
-$action = Tools::getValue('action');
-$updateShipmentId = Tools::getValue('shipment_id');
-
-$apiToken = Configuration::get('flagship_api_token');
-
-if ($action === 'update') {
-    $update = $flagship->updateShipment($apiToken, $id_order, $updateShipmentId);
-    echo $update;
-    return 0;
-}
-
-$shipmentId = $flagship->prepareShipment($apiToken, $id_order);
-echo $shipmentId;
-return 0;
+// Keep this file on upgrades to disable the old standalone endpoint.
+http_response_code(404);
+exit;

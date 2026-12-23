@@ -8,10 +8,10 @@ class FlagshipApiClient
 {
 
     public function __construct(
-        private string $token, 
-        private string $baseUrl, 
-        private string $storeName = '',
-        private string $platformVersion = ''
+        protected string $token,
+        protected string $baseUrl,
+        protected string $storeName = '',
+        protected string $platformVersion = ''
     ){
     }
 
@@ -67,7 +67,7 @@ class FlagshipApiClient
      
     }
 
-    private function doRequest($method, $path, $data = [])
+    protected function doRequest($method, $path, $data = [])
     {
         $url = $this->baseUrl.$path;
         $token = !empty($data['token']) ? $data['token'] : $this->token;

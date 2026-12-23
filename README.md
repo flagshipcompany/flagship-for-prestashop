@@ -7,7 +7,7 @@ NOTE: FlagShip for Prestashop requires you to increase PHP upload_max_filesize t
 
 # Requirements
 
-We recommend using the latest version of PHP. The minimum requirement is the same version of PHP that your Prestashop installation supports.
+FlagShip 2.x requires PHP 8.0 or newer with cURL and JSON, plus a compatible PrestaShop installation. Use a PHP version supported by your PrestaShop release. The module uses PrestaShop's database, logging and Smarty services and the bundled FlagShip API client. No separate Composer installation is required.
 
 | Prestashop     | PHP  | Flagship-for-prestshop |
 |----------------|----- |------------------------|
@@ -29,25 +29,29 @@ Login to PrestaShop Admin
 
 Modules > Module Manager > Upload a module (top right)
 
-Upload flagship-for-prestashop.zip provided above
+Upload `flagshipshipping.zip` from this repository.
 
 
 ## Manual
-Download the module from github, unzip the archive and move it to @Prestashop/modules/.
+Extract `flagshipshipping.zip` into your shop's `modules/` directory. The archive already contains the `flagshipshipping/` folder.
 
-````
-unzip flagship-for-prestashop.zip
-mv flagship-for-prestashop flagshipshipping
-cp -r flagshipshipping <PATH_TO_PRESTASHOP_INSTALLATION_DIR>/modules/
-cd <PATH_TO_PRESTASHOP_INSTALLATION_DIR>/modules/flagshipshipping
-composer install
-````
+```sh
+unzip flagshipshipping.zip -d /path/to/prestashop/modules/
+```
 
 Login to PrestaShop Admin.
 
 Navigate to Modules > Module Catalog
 
 Search for Flagship and click on install.
+
+## Upgrading
+
+Replace all module files, including the two retired entry points, and clear the PrestaShop cache. Shipment changes and box deletion now go through the AdminFlagshipShipping controller. Employees need access to that controller and permission to edit orders or configure the module, respectively.
+
+## Building the release ZIP
+
+Run `python3 scripts/package.py` from a Git checkout after adding any new module files to Git. The builder uses the Python standard library and packages the working copies of tracked module files. Commit the rebuilt ZIP with source changes. GitHub Actions checks for exposed secrets, PHP syntax errors and differences between the committed ZIP and a fresh build.
 
 # Usage
 

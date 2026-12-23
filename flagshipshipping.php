@@ -166,7 +166,7 @@ class FlagshipShipping extends CarrierModule
         if (Tools::isSubmit('submitFlagshipBox')) {
 
             Db::getInstance()->insert('flagship_boxes', [
-                'model'      => Tools::getValue('model'),
+                'model'      => pSQL((string) Tools::getValue('model')),
                 'length'     => (float)Tools::getValue('length'),
                 'width'      => (float)Tools::getValue('width'),
                 'height'     => (float)Tools::getValue('height'),
@@ -175,6 +175,7 @@ class FlagshipShipping extends CarrierModule
             ]);
         }
 
+        $this->assignAdminAction();
         $this->context->smarty->assign('module_dir', $this->_path);
         $this->context->smarty->assign('boxes', $this->getBoxesString());
         $this->context->smarty->assign('units', $this->getStoreUnits());
@@ -185,8 +186,16 @@ class FlagshipShipping extends CarrierModule
         return $output;
     }
 
+    protected function assignAdminAction(): void
+    {
+        $controller = 'AdminFlagshipShipping';
+        $this->context->smarty->assign('flagshipAdminUrl', $this->context->link->getAdminLink($controller));
+        $this->context->smarty->assign('flagshipToken', Tools::getAdminTokenLite($controller));
+    }
+
     public function hookDisplayBackOfficeOrderActions(array $params)
     {
+        $this->assignAdminAction();
         $id_order = $params["id_order"];
         $this->url = Configuration::get('flagship_test_env') ? SMARTSHIP_TEST_WEB_URL : SMARTSHIP_WEB_URL;
         $shipmentId = $this->getShipmentId($id_order);
@@ -361,7 +370,7 @@ class FlagshipShipping extends CarrierModule
             $boxes .= '<row id = "'.$row["id"].'"><a class="delete"';
             $boxes .= ' data-toggle="tooltip" title="Delete Box">';
             $boxes .= '<i class="icon icon-trash"></i></a>';
-            $boxes .=' <strong>'.$row["model"].'</strong> : ';
+            $boxes .=' <strong>'.Tools::safeOutput($row["model"]).'</strong> : ';
             $boxes .= $row["length"].' x '.$row["width"].' x '.$row["height"];
             $boxes .= ' x '.$row["weight"].'<strong>Max Weight</strong> : ';
             $boxes .= $row["max_weight"].'</row><br/>';
@@ -369,7 +378,7 @@ class FlagshipShipping extends CarrierModule
         return $boxes;
     }
 
-    protected function getShipmentId(int $id_order) : ?int
+    public function getShipmentId(int $id_order) : ?int
     {
         $sql = new DbQuery();
         $sql->select('flagship_shipment_id');
@@ -1359,7 +1368,7 @@ class FlagshipShipping extends CarrierModule
         return $this->validateResponse($shipment);
     }
 
-    private function validateResponse($response) {
+    protected function validateResponse($response) {
         if (is_string($response)) {
             $this->logger->logError("Error response from Flagship API: ".$response);
         
