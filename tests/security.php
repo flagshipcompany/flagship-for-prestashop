@@ -62,7 +62,8 @@ class SettingsModule extends FlagshipShipping
 
 $module = new SettingsModule($client);
 Configuration::$values['flagship_api_token'] = 'existing';
-$client->responses = [[200, '{"content":true}'], [401, ''], [200, '{"content":true}']];
+// FlagShip's CheckToken controller returns an empty HTTP 200 or a 403.
+$client->responses = [[200, ''], [403, ''], [200, '']];
 expectSame('saved', $module->save($settings, ''), 'Save migrates legacy credential');
 expectSame('existing', FlagshipCredentials::read(), 'Migrated token is readable');
 expectSame(false, str_contains(Configuration::$values['flagship_api_token'], 'existing'), 'Stored token is encrypted');

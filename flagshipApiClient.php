@@ -111,6 +111,11 @@ class FlagshipApiClient
             return $this->failure($method, $path, $status);
         }
 
+        // FlagShip confirms a valid token with an empty HTTP 200 response.
+        if ($path === '/check-token' && trim($body) === '') {
+            return ['valid' => $status === 200];
+        }
+
         $data = json_decode($body, true);
         if ($path === '/check-token') {
             return ['valid' => $status === 200 && is_array($data) && isset($data['content'])

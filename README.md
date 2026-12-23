@@ -73,22 +73,22 @@ Make sure store address is set. To set this,
 
 Login to PrestaShop Admin > Configure > Shop Parameters > Contact > Select Stores Tab > Scroll down to Contact details and save address.
 
-![Image of Contact Details](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/contact.png)
+![Image of Contact Details](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/contact.png)
 
 Configure the module. Set API token, markup percentage and handling fee. Add dimensions for shipping boxes here.
 
-![Image of Configuration](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/configuration.png)
+![Image of Configuration](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/configuration.png)
 
 Customer can select the shipping method.
 
-![Image of Rates](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/rates.png)
+![Image of Rates](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/rates.png)
 
 Admin gets an option to Send orders to FlagShip.
 
 
 To change the transit time for a carrier
-![Image of Edit Carrier](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/editCarrier.jpg)
+![Image of Edit Carrier](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/editCarrier.jpg)
 
-![Image of Transit Time](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/editCarrierTransitTime.jpg)
+![Image of Transit Time](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/editCarrierTransitTime.jpg)
 
-![Image of Transit Time Changed](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/views/img/editCarrierTransitTimeChanged.jpg)
+![Image of Transit Time Changed](https://github.com/flagshipcompany/flagship-for-prestashop/blob/master/docs/images/editCarrierTransitTimeChanged.jpg)
