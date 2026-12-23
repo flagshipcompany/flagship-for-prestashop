@@ -32,6 +32,8 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
 }
 
 require_once __DIR__ . '/flagshipApiClient.php';
+require_once __DIR__ . '/flagshipCredentials.php';
+require_once __DIR__ . '/flagshipInputs.php';
 
 //NO Trailing slashes please
 define('SMARTSHIP_WEB_URL', 'https://smartship-ng.flagshipcompany.com');
@@ -44,7 +46,6 @@ class FlagshipShipping extends CarrierModule
     public $id_carrier;
     protected $config_form = false;
     public $url;
-    protected $logger;
 
     public function __construct()
     {
@@ -55,8 +56,6 @@ class FlagshipShipping extends CarrierModule
         $this->need_instance = 0;
         $this->url = SMARTSHIP_WEB_URL;
 
-        $this->logger = new FileLogger(0); //0 == debug level, logDebug() won’t work without this.
-        $this->logger->setFilename(_PS_ROOT_DIR_."/var/logs/flagship.log");
 
         /**
          * Set $this->bootstrap to true if your module is compliant with bootstrap (PrestaShop 1.6)
@@ -78,12 +77,15 @@ class FlagshipShipping extends CarrierModule
         $this->ps_versions_compliancy = array('min' => '1.7.8', 'max' => _PS_VERSION_);
 
         $this->registerHook('displayAdminOrderSide');
-        $this->registerHook('actionValidateCustomerAddressForm');
-        $this->registerHook('actionCartSave');
     }
 
     public function install()
     {
+        if (!FlagshipCredentials::supported()) {
+            $this->_errors[] = $this->l('Enable PHP OpenSSL with AES-256-GCM and configure the shop secret to protect API tokens.');
+            return false;
+        }
+
         if (extension_loaded('curl') == false) {
             $this->_errors[] = $this->l('You have to enable the cURL extension on your server to install this module');
             return false;
@@ -111,13 +113,14 @@ class FlagshipShipping extends CarrierModule
                 )
             ');
 
-        $this->logger->logDebug("Flagship for prestashop installed");
         return parent::install();
     }
 
     public function uninstall()
     {
         Configuration::deleteByName('flagship_api_token');
+        Configuration::deleteByName('flagship_packing_api');
+        Configuration::deleteByName('flagship_tracking_email');
         Configuration::deleteByName('flagship_fee');
         Configuration::deleteByName('flagship_markup');
         Configuration::deleteByName('flagship_residential');
@@ -144,7 +147,6 @@ class FlagshipShipping extends CarrierModule
         
         Db::getInstance()->execute('DROP TABLE `'._DB_PREFIX_.'flagship_boxes`');
         Db::getInstance()->execute('DELETE FROM `'._DB_PREFIX_.'carrier` WHERE external_module_name = "flagshipshipping"');
-        $this->logger->logDebug("Flagship for prestashop uninstalled");
 
         return parent::uninstall();
     }
@@ -154,36 +156,38 @@ class FlagshipShipping extends CarrierModule
      */
     public function getContent() : string
     {
-        /**
-         * If values have been submitted in the form, process.
-         */
-        $output = '';
-
-        if (((bool)Tools::isSubmit('submit'.$this->name.'Module')) == true) {
-            $output .= $this->postProcess();
+        if (!$this->canConfigure()) {
+            return $this->displayError($this->l('You cannot configure this module.'));
         }
 
-        if (Tools::isSubmit('submitFlagshipBox')) {
-
-            Db::getInstance()->insert('flagship_boxes', [
-                'model'      => pSQL((string) Tools::getValue('model')),
-                'length'     => (float)Tools::getValue('length'),
-                'width'      => (float)Tools::getValue('width'),
-                'height'     => (float)Tools::getValue('height'),
-                'weight'     => (float)Tools::getValue('weight'),
-                'max_weight' => (float)Tools::getValue('max_weight'),
-            ]);
-        }
-
+        $output = $this->processForms();
         $this->assignAdminAction();
         $this->context->smarty->assign('module_dir', $this->_path);
-        $this->context->smarty->assign('boxes', $this->getBoxesString());
+        $this->context->smarty->assign('boxes', $this->boxRows());
         $this->context->smarty->assign('units', $this->getStoreUnits());
         $output .= $this->context->smarty->fetch($this->local_path.'views/templates/admin/note.tpl');
         $output .= $this->renderForm();
         $output .= $this->context->smarty->fetch($this->local_path.'views/templates/admin/boxes.tpl');
         $output .= $this->renderBoxesForm();
         return $output;
+    }
+
+    public function canConfigure(): bool
+    {
+        $employee = $this->context->employee;
+        return $employee && $employee->isLoggedBack() && $this->getPermission('configure', $employee);
+    }
+
+    public function canManageOrder(Order $order): bool
+    {
+        $employee = $this->context->employee;
+        if (!$employee || !$employee->isLoggedBack() || !Validate::isLoadedObject($order)) {
+            return false;
+        }
+
+        $rights = Profile::getProfileAccess($employee->id_profile, Tab::getIdFromClassName('AdminOrders'));
+        return !empty($rights['edit']) && $employee->hasAuthOnShop($order->id_shop)
+            && in_array((int) $order->id_shop, array_map('intval', Shop::getContextListShopID()), true);
     }
 
     protected function assignAdminAction(): void
@@ -195,140 +199,134 @@ class FlagshipShipping extends CarrierModule
 
     public function hookDisplayBackOfficeOrderActions(array $params)
     {
+        $id_order = (int) $params['id_order'];
+        $order = new Order($id_order);
+        if (!$this->canManageOrder($order)) {
+            return '';
+        }
+
         $this->assignAdminAction();
-        $id_order = $params["id_order"];
-        $this->url = Configuration::get('flagship_test_env') ? SMARTSHIP_TEST_WEB_URL : SMARTSHIP_WEB_URL;
+        $this->url = Configuration::get('flagship_test_env', null, null, $order->id_shop) ? SMARTSHIP_TEST_WEB_URL : SMARTSHIP_WEB_URL;
         $shipmentId = $this->getShipmentId($id_order);
         $shipmentFlag = is_null($shipmentId) ? 0 : $shipmentId;
         $convertUrl = $this->url."/shipping/$shipmentId/convert";
-        $shipmentData = null !== $shipmentId ? $this->getShipment($shipmentId) : [];
+        $shipmentData = null !== $shipmentId ? $this->getShipment($shipmentId, (int) $order->id_shop) : [];
         
         $this->context->smarty->assign(array(
             'url' => $convertUrl,
             'shipmentFlag' => $shipmentFlag,
-            'isDeleted' => null === $shipmentData ? true : false,
-            'isNew' => count($shipmentData) == 0 ? true : false,
+            'isDeleted' => $shipmentId !== null && !$shipmentData,
+            'isNew' => $shipmentId === null,
             'SMARTSHIP_WEB_URL' => $this->url,
             'orderId' => $id_order,
             'img_dir' => _PS_IMG_DIR_,
-            'trackingNumber' => empty($shipmentData) ? '' : $shipmentData['tracking_number'],
+            'trackingNumber' => is_string($shipmentData['tracking_number'] ?? null) ? $shipmentData['tracking_number'] : '',
             'trackingUrl' => empty($shipmentData) ? '' : $this->getTrackingUrl($shipmentData)
         ));
 
         return $this->display(__FILE__, 'flagship.tpl');
     }
 
-    public function prepareShipment(string $token, int $orderId) : string
+    public function saveShipment(Order $order, bool $update): ?int
     {
-        $url = $this->getBaseUrl();
-    
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_);
-        $payload = $this->getPayloadForShipment($orderId);
-        $this->logger->logDebug("Payload for prepare shipment: ".json_encode($payload));
-        $shipment = $flagship->prepareShipment($payload);
-        if(!empty($this->validateResponse($shipment))) {
-            $shipmentId = $shipment['id'];
-            $this->logger->logDebug("Flagship shipment prepared for order id: ".$orderId);
-            $this->updateOrder($shipmentId, $orderId);
-            return $this->displayConfirmation('FlagShip Shipment Prepared : '.$shipmentId);
+        if (!$this->canManageOrder($order)) {
+            return null;
         }
 
-        return $this->displayError('Error preparing shipment. Please check the logs for more details.');
-    }
-
-    public function updateShipment(string $token, int $orderId, int $shipmentId) : string
-    {
-        $url = $this->getBaseUrl();
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_);
-        $payload = $this->getPayloadForShipment($orderId);
-        $this->logger->logDebug("Payload for upload shipment: ".json_encode($payload));
-        $updateShipment = $flagship->updateShipment($shipmentId, $payload);
-        if(!empty($this->validateResponse($updateShipment))) {
-            $updatedShipmentId = $updateShipment['id'];
-            return $this->displayConfirmation('Updated! FlagShip Shipment: '.$updatedShipmentId);
+        $orderId = (int) $order->id;
+        $shipmentId = $this->getShipmentId($orderId);
+        if ($update !== ($shipmentId !== null)) {
+            return null;
         }
-    
-        return $this->displayError('Error updating shipment. Please check the logs for more details.');
+
+        $shopId = (int) $order->id_shop;
+        $client = $this->shopClient($shopId);
+        $payload = $this->getPayloadForShipment($orderId);
+        if (empty($payload['packages']['items'])) {
+            return null;
+        }
+
+        if ($update) {
+            $shipment = $client->updateShipment($shipmentId, $payload);
+            return $shipment['id'] ?? null;
+        }
+
+        $shipment = $client->prepareShipment($payload);
+        if (!$shipment || !$this->updateOrder($shipment['id'], $orderId)) {
+            return null;
+        }
+
+        return $shipment['id'];
     }
 
     //do not use return type or argument type
     public function getOrderShippingCost($params, $shipping_cost)
     {
-        if (Cache::isStored('packagesCount') && Cache::retrieve('packagesCount') == 0) {
+        $controller = Context::getContext()->controller->php_self ?? '';
+        if (str_contains($controller, 'order-detail') || !$params->id_address_delivery) {
+            return $shipping_cost;
+        }
+
+        $address = new Address($params->id_address_delivery);
+        if (!$address->id) {
             return false;
         }
 
-        $currentController = Context::getContext()->controller->php_self;
-
-        if (str_contains($currentController, 'order-detail')) {
-            return $shipping_cost;
-        }
-
-        $id_address_delivery = Context::getContext()->cart->id_address_delivery;
-        $address = new Address($id_address_delivery);
-        if ($id_address_delivery == 0) {
-            return $shipping_cost;
-        }
-       
+        $prices = $this->getCartPrices($params, $address);
         $carrier = new Carrier($this->id_carrier);
-        if (isset(Context::getContext()->cookie->rates)) {
-            $rate = explode(",", Context::getContext()->cookie->rate);
-            $couriers = $this->getCouriers($rate);
-            
-            return !in_array($carrier->name, $couriers) ? false : $this->getShippingCost($rate, $carrier);
+        if (!isset($prices[$carrier->name])) {
+            return false;
         }
 
-        $token = Configuration::get('flagship_api_token');
-        $url = $this->getBaseUrl();
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_);
-        $payload = $this->getPayload($address);
-
-        if (!isset(Context::getContext()->cookie->rates)) {
-            $this->logger->logDebug("Quotes payload: ".json_encode($payload));
-            $rates = $flagship->createQuote($payload);
-            if(empty($this->validateResponse($rates))) { return false; }
-            usort($rates, fn($a, $b) => $b['price']['subtotal'] <=> $a['price']['subtotal']);
-            Context::getContext()->cookie->rates = 1;
-            $ratesArray = $this->prepareRates($rates);
-            $str = $this->getRatesString($ratesArray);
-            Context::getContext()->cookie->rate = $str;
-        }
-
-        return $shipping_cost;
+        $subtotal = $prices[$carrier->name];
+        $markup = (float) Configuration::get('flagship_markup') / 100;
+        $price = $subtotal + $subtotal * $markup + (float) Configuration::get('flagship_fee');
+        return is_finite($price) && $price >= 0 ? $price : false;
     }
 
-    protected function getRatesString(array $ratesArray) : string
+    protected function getCartPrices(Cart $cart, Address $address): array
     {
-        $str = '';
-        foreach ($ratesArray as $value) {
-            $str .= implode("-", $value).",";
-        }
-        $str = rtrim($str);
+        $products = $cart->getProducts();
+        $key = $this->quoteCacheKey($cart, $address, $products);
 
-        return $str;
+        // PrestaShop's local cache shares a quote across carriers only during this request.
+        if (Cache::isStored($key)) {
+            return Cache::retrieve($key);
+        }
+
+        $rates = $this->fetchRates($address, $products);
+        $prices = $this->prepareRates($rates);
+        Cache::store($key, $prices);
+
+        return $prices;
     }
 
-    protected function getShippingCost(array $rate, Carrier $carrier) : float
+    protected function quoteCacheKey(Cart $cart, Address $address, array $products): string
     {
-        $shipping_cost = 0.00;
-        foreach ($rate as $value) {
-            $cost = floatVal(Tools::substr($value, strpos($value, "-")+1));
-            $cost += floatVal((Configuration::get("flagship_markup")/100) * $cost);
-            $cost += floatVal(Configuration::get('flagship_fee'));
-            $shipping_cost=Tools::substr($value, 0, strpos($value, "-")) == $carrier->name ? $cost : $shipping_cost;
-        }
-        
-        return $shipping_cost;
+        $destination = array_intersect_key((array) $address, array_flip([
+            'id', 'address1', 'address2', 'city', 'postcode', 'id_state', 'id_country', 'company',
+        ]));
+        $fields = array_flip([
+            'id_product', 'id_product_attribute', 'id_customization', 'id_address_delivery',
+            'quantity', 'cart_quantity', 'is_virtual', 'width', 'height', 'depth', 'weight', 'name',
+        ]);
+        $items = array_map(fn($product) => array_intersect_key($product, $fields), $products);
+        $inputs = [
+            $cart->id_shop, $cart->id, $cart->id_address_delivery, $destination, $items,
+            $cart->id_currency ?? null, Configuration::get('flagship_packing_api'),
+        ];
+
+        return 'flagshipshipping.quotes.'.hash('sha256', serialize($inputs));
     }
 
-    protected function getCouriers($rate){
-        $couriers = [];
-        foreach ($rate as $value) {
-            $service = Tools::substr($value, 0, strpos($value, "-"));
-            $couriers[] = strcasecmp($service, 'FedEx') === 0 ? 'FedEx '.$service : $service;
+    protected function fetchRates(Address $address, array $products): array
+    {
+        $payload = $this->getPayload($address, $products);
+        if (empty($payload['packages']['items'])) {
+            return [];
         }
 
-        return $couriers;
+        return $this->shopClient()->createQuote($payload);
     }
 
     public function getOrderShippingCostExternal($params) : bool
@@ -336,46 +334,11 @@ class FlagshipShipping extends CarrierModule
         return true;
     }
 
-    public function hookActionValidateCustomerAddressForm() : bool
+    protected function boxRows(): array
     {
-        unset(Context::getContext()->cookie->rates);
-        unset(Context::getContext()->cookie->rate);
-        
-        return true;
-    }
-
-    public function hookActionCartSave() : bool
-    {
-        unset(Context::getContext()->cookie->rates);
-        unset(Context::getContext()->cookie->rate);
-
-        return true;
-    }
-
-    public function getBoxesString() : string
-    {
-        $boxes = '';
         $query = new DbQuery();
         $query->select('*')->from('flagship_boxes');
-
-        $rows = Db::getInstance()->executeS($query);
-
-        if (count($rows) == 0) {
-            $boxes = 'No boxes set';
-
-            return $boxes;
-        }
-
-        foreach ($rows as $row) {
-            $boxes .= '<row id = "'.$row["id"].'"><a class="delete"';
-            $boxes .= ' data-toggle="tooltip" title="Delete Box">';
-            $boxes .= '<i class="icon icon-trash"></i></a>';
-            $boxes .=' <strong>'.Tools::safeOutput($row["model"]).'</strong> : ';
-            $boxes .= $row["length"].' x '.$row["width"].' x '.$row["height"];
-            $boxes .= ' x '.$row["weight"].'<strong>Max Weight</strong> : ';
-            $boxes .= $row["max_weight"].'</row><br/>';
-        }
-        return $boxes;
+        return Db::getInstance()->executeS($query) ?: [];
     }
 
     public function getShipmentId(int $id_order) : ?int
@@ -580,8 +543,9 @@ class FlagshipShipping extends CarrierModule
                     ],
                     [
                         'col' => 4,
-                        'type' => 'text',
-                        'desc' => Configuration::get('flagship_api_token') ? 'API Token is set'
+                        'type' => 'password',
+                        'autocomplete' => false,
+                        'desc' => Configuration::get('flagship_api_token') ? 'Leave blank to keep the current token.'
                             : $this->l('Enter API Token'),
                         'name' => 'flagship_api_token',
                         'label' => $this->l('API Token'),
@@ -844,241 +808,145 @@ class FlagshipShipping extends CarrierModule
         ];
     }
 
-    /**
-     * Save form data.
-     */
-    protected function postProcess() 
+    protected function processForms(): string
     {
-        $this->saveAddressDetails();
-        $apiToken = empty(Tools::getValue('flagship_api_token')) ?
-                Configuration::get('flagship_api_token') :
-                Tools::getValue('flagship_api_token');
-
-        $fee = empty(Tools::getValue('flagship_fee')) ? 0 : Tools::getValue('flagship_fee');
-        $markup = empty(Tools::getValue('flagship_markup')) ? 0 : Tools::getValue('flagship_markup');
-        $residential = empty(Tools::getValue('flagship_residential')) ? 0 :
-                    Tools::getValue('flagship_residential');
-        $testEnv = empty(Tools::getValue('flagship_test_env')) ? 0 : Tools::getValue('flagship_test_env');
-        $emailOnLabel = empty(Tools::getValue('flagship_email_on_label')) ? 0 : Tools::getValue('flagship_email_on_label');
-        $packing = empty(Tools::getValue('flagship_packing_api')) ? 0 : Tools::getValue('flagship_packing_api');
-        $trackingEmail = empty(Tools::getValue('flagship_tracking_email')) ? 0 : Tools::getValue('flagship_tracking_email');
-
-        if (is_string(Configuration::get('flagship_fee')) 
-            && is_string(Configuration::get('flagship_api_token')) 
-            && is_string(Configuration::get('flagship_markup')) ) { 
-            //fields exist in db
-            $feeFlag = $fee != Configuration::get('flagship_fee') ?
-                                Configuration::updateValue('flagship_fee', $fee) : 0 ;
-            $markupFlag = $markup != Configuration::get('flagship_markup') ?
-                                Configuration::updateValue('flagship_markup', $markup) : 0 ;
-            $residentialFlag = $residential != Configuration::get('flagship_residential') ?
-                                Configuration::updateValue('flagship_residential', $residential) : 0 ;
-            $emailOnLabel = $emailOnLabel != Configuration::get('flagship_email_on_label') ?
-                                Configuration::updateValue('flagship_email_on_label', $emailOnLabel) : 0;
-            $trackingEmail = $trackingEmail != Configuration::get('flagship_tracking_email') ?
-                                Configuration::updateValue('flagship_tracking_email', $trackingEmail) : 0;
-            $packing = $packing != Configuration::get('flagship_packing_api') ?
-                                Configuration::updateValue('flagship_packing_api', $packing) : 0;
-
-            return $this->displayConfirmation($this->getReturnMessage($apiToken, $testEnv, $feeFlag, $markupFlag, $residentialFlag,$emailOnLabel, $packing));
-
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            return '';
         }
 
-        if ($this->setApiToken($apiToken, $testEnv) && $this->setMarkup($markup) 
-            && $this->setHandlingFee($fee) && $this->setTestEnv($testEnv) 
-            && $this->setResidential($residential) && $this->setEmailOnLabel($emailOnLabel)) {
-
-            $url = $this->getBaseUrl();
-            $flagship = new FlagshipApiClient($apiToken, $url, 'Prestashop', _PS_VERSION_);
-            $availableServices = $flagship->getAvailableServices();
-            $this->prepareCarriers($availableServices);
-
-            return $this->displayConfirmation($this->l('FlagShip Configured'));
+        try {
+            return $this->saveSubmission($_POST);
+        } catch (InvalidArgumentException $error) {
+            return $this->displayError($this->l($error->getMessage()));
         }
-        
-        return $this->displayWarning($this->l("Oops! Token is invalid or same token is set."));
     }
 
-    protected function saveAddressDetails()
+    protected function saveSubmission(array $input): string
     {
-        $flag = false;
-        $fields = [
-            'flagship_postal_code',
-            'flagship_city',
-            'flagship_state',
-            'flagship_attn',
-            'flagship_name',
-            'flagship_phone',
-            'flagship_phone_ext',
-            'flagship_addr',
-            'flagship_suite'
-        ];
-
-        foreach ($fields as $field) {
-            $flag = !empty(Tools::getValue($field)) ? Configuration::updateValue($field, Tools::getValue($field)) : null;
-        }
-        return $flag;
-    }
-
-    protected function getReturnMessage(string $apiToken, int $testEnv, int $feeFlag, int $markupFlag, int $residentialFlag, int $emailOnLabel, int $packing) : string
-    {
-        $returnMessage = "<b>";
-        $validToken = 0;
-        if(strcmp($apiToken,Configuration::get('flagship_api_token')) != 0 && $this->isTokenValid($apiToken, $testEnv)) {
-            $validToken = Configuration::updateValue('flagship_api_token', $apiToken);
+        if (isset($input['submitFlagshipBox'])) {
+            $box = FlagshipInputs::box($input);
+            $box['model'] = pSQL($box['model']);
+            return Db::getInstance()->insert('flagship_boxes', $box)
+                ? $this->displayConfirmation($this->l('Box added.'))
+                : $this->displayError($this->l('Unable to save the box.'));
         }
 
-        if($validToken == 1) {
-            $returnMessage .= "Token Updated! ";
+        if (!isset($input['submitflagshipshippingModule'])) {
+            return '';
         }
 
-        if($validToken == 0) {
-            $returnMessage .= "Token not updated! ";
+        $states = State::getStatesByIdCountry(Country::getByIso('CA'));
+        $settings = FlagshipInputs::settings($input, array_column($states, 'id_state'));
+        return $this->saveSettings($settings, $input['flagship_api_token'] ?? '');
+    }
+
+    protected function saveSettings(array $settings, $replacement): string
+    {
+        $test = (bool) $settings['flagship_test_env'];
+        $changed = $test !== (bool) Configuration::get('flagship_test_env');
+        if (!is_string($replacement) || ($changed && $replacement === '')) {
+            return $this->displayError($this->l('Enter the API token for the selected environment.'));
         }
 
-        if($feeFlag || $markupFlag || $residentialFlag || $emailOnLabel || $packing) {
-            $returnMessage .= "Settings Updated";
-        }
-        $returnMessage .= "</b>";
-
-        return $returnMessage;
-    }
-
-    protected function prepareCarriers($availableServices) : int {
-        foreach ($availableServices as $key => $services) {
-            foreach ($services as $availableService) {
-                $carrier = $this->addCarrier($key, $availableService);
-                $this->addZones($carrier);
-                $this->addGroups($carrier);
-                $this->addRanges($carrier);
-            }
+        $token = $replacement === '' ? FlagshipCredentials::read() : $replacement;
+        if ($token === '') {
+            return $this->displayError($this->l('Enter the API token. No readable saved token is available.'));
         }
 
-        return 0;
-    }
-
-    protected function getBaseUrl() : string {
-        return Configuration::get('flagship_test_env') == 1 ? SMARTSHIP_TEST_API_URL : SMARTSHIP_API_URL;
-    }
-
-    protected function setResidential(string $residential) : int {
-        return Configuration::updateValue('flagship_residential', $residential);
-    }
-
-    protected function setTestEnv(string $testEnv) : int {
-        return Configuration::updateValue('flagship_test_env', $testEnv);
-    }
-
-    protected function setEmailOnLabel(string $emailOnLabel) : int {
-        return Configuration::updateValue('flagship_email_on_label', $emailOnLabel);
-    }
-
-    protected function setTrackingEmail(string $trackingEmail) : int {
-        return Configuration::updateValue('flagship_tracking_email', $trackingEmail);
-    }
-
-    protected function insertBoxDetails() : string
-    {
-        $length = Tools::getValue('length');
-        $width = Tools::getValue('width');
-        $height = Tools::getValue('height');
-
-        $girth = 2*$width + 2*$height;
-        if ($this->getWeightUnits() == 'imperial' && ($length + $girth > 165) ||
-        ($this->getWeightUnits() == 'metric' &&
-        $this->validateMetricDimensions($length, $width, $height) > 165)) {
-            return $this->displayWarning($this->l('Box too big'));
+        $client = $this->apiClient($token, $test);
+        if (!$client->validateToken()) {
+            return $this->displayError($this->l('Could not validate the API token. No settings were saved.'));
         }
 
-        $data = [
-            "model" => Tools::getValue('model'),
-            "length" => Tools::getValue('length'),
-            "width" => Tools::getValue('width'),
-            "height" => Tools::getValue('height'),
-            "weight" => Tools::getValue('weight'),
-            "max_weight" => Tools::getValue('max_weight')
-        ];
-        Db::getInstance()->insert('flagship_boxes', $data);
-
-        return $this->displayConfirmation($this->l('Box added'));
-    }
-
-
-    protected function validateMetricDimensions(float $length, float $width, float $height) : float
-    {
-        $length = $length/2.54;
-        $width = $width/2.54;
-        $height = $height/2.54;
-        $girth = 2*$width + 2*$height;
-
-        return $length + $girth;
-    }
-
-
-    protected function verifyToken(string $apiToken, int $testEnv) : bool
-    {
-        if ($this->isTokenValid($apiToken, $testEnv) && !$this->isCurrentTokenSame($apiToken)) {
-            Configuration::updateValue('flagship_api_token', $apiToken);
-            return true;
+        $firstSetup = !Configuration::get('flagship_api_token');
+        $services = $firstSetup ? $client->getAvailableServices() : [];
+        if ($firstSetup && !$services) {
+            return $this->displayError($this->l('Could not load FlagShip services. No settings were saved.'));
         }
-        return false;
-    }
 
-    protected function setPacking(string $packing) : int 
-    {
-        return Configuration::updateValue('flagship_packing_api', $packing);
-    }
-
-    protected function setHandlingFee(string $fee) : int
-    {
-        return Configuration::updateValue('flagship_fee', $fee);
-    }
-
-    protected function setMarkup(string $markup) : bool
-    {
-        return !empty($markup) ? Configuration::updateValue('flagship_markup', $markup) : true;
-    }
-
-    protected function isCurrentTokenSame(string $token) : bool
-    {
-        $currentToken = Configuration::get('flagship_api_token');
-        if ($currentToken === $token) {
-            return true;
+        try {
+            $settings['flagship_api_token'] = FlagshipCredentials::encrypt($token, $test);
+        } catch (RuntimeException $error) {
+            return $this->displayError($this->l('Cannot protect credentials. Check PHP OpenSSL, AES-256-GCM support and the shop secret.'));
         }
-        return false;
-    }
 
-    protected function isTokenValid(string $token, int $testEnv) : bool
-    {
-        $url = $testEnv == 1 ? SMARTSHIP_TEST_API_URL : SMARTSHIP_API_URL;
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_); //storeName
-        
-        return $flagship->validateToken($token);
-        
-    }
-
-    protected function setApiToken(string $apiToken, int $testEnv)
-    {
-        if (!$this->verifyToken($apiToken, $testEnv)) {
-            return false;
+        if (!$this->writeSettings($settings)) {
+            return $this->displayError($this->l('Could not save all settings. Review the configuration and retry.'));
         }
-        Configuration::updateValue('flagship_api_token', $apiToken);
-        return true;
+        if ($firstSetup) {
+            $this->prepareCarriers($services);
+        }
+
+        return $this->displayConfirmation($this->l('FlagShip settings saved.'));
     }
 
-    protected function prepareRates($rates) : array
+    protected function writeSettings(array $settings): bool
     {
-        $ratesArray = [];
-        foreach ($rates as $rate) {
-            $ratesArray[] = [
-                "courier" => $rate['service']['courier_name'] == 'FedEx' ?
-                    'FedEx '.$rate['service']['courier_desc'] :
-                    $rate['service']['courier_desc'],
-                "subtotal" => $rate['price']['subtotal'],
-                "taxes" => array_sum(array_values($rate['price']['taxes']))
-            ];
+        $saved = true;
+        foreach ($settings as $name => $value) {
+            $saved = $saved && Configuration::updateValue($name, $value);
         }
-        return $ratesArray;
+
+        return $saved;
+    }
+
+    protected function apiClient(string $token, bool $test): FlagshipApiClient
+    {
+        return new FlagshipApiClient($token, $test ? SMARTSHIP_TEST_API_URL : SMARTSHIP_API_URL);
+    }
+
+    protected function prepareCarriers(array $groups): void
+    {
+        foreach ($groups as $courier => $services) {
+            $this->addServices((string) $courier, $services);
+        }
+    }
+
+    protected function addServices(string $courier, array $services): void
+    {
+        foreach ($services as $service) {
+            $this->configureCarrier($this->addCarrier($courier, $service));
+        }
+    }
+
+    protected function configureCarrier($carrier): void
+    {
+        if (!$carrier) {
+            return;
+        }
+
+        $this->addZones($carrier);
+        $this->addGroups($carrier);
+        $this->addRanges($carrier);
+    }
+
+    protected function shopClient(?int $shopId = null): FlagshipApiClient
+    {
+        $test = Configuration::get('flagship_test_env', null, null, $shopId);
+        return $this->apiClient(FlagshipCredentials::read($shopId), (bool) $test);
+    }
+
+    protected function prepareRates(array $rates): array
+    {
+        $prices = [];
+        foreach (array_filter($rates, [$this, 'hasValidPrice']) as $rate) {
+            $service = $rate['service'];
+            $prefix = ($service['courier_name'] ?? '') === 'FedEx' ? 'FedEx ' : '';
+            $carrier = $prefix.$service['courier_desc'];
+            $subtotal = (float) $rate['price']['subtotal'];
+            $prices[$carrier] = min($prices[$carrier] ?? $subtotal, $subtotal);
+        }
+
+        return $prices;
+    }
+
+    protected function hasValidPrice($rate): bool
+    {
+        $name = $rate['service']['courier_desc'] ?? '';
+        $subtotal = $rate['price']['subtotal'] ?? null;
+
+        return is_string($name) && $name !== ''
+            && is_numeric($subtotal) && is_finite((float) $subtotal) && $subtotal >= 0;
     }
 
     protected function getCourierImage(
@@ -1174,7 +1042,7 @@ class FlagshipShipping extends CarrierModule
         return Db::getInstance()->executeS($sql)[0]['iso_code'];
     }
 
-    protected function getPayload(Address $address) : array
+    protected function getPayload(Address $address, array $products) : array
     {
         $from = [
             "city" => Configuration::get('flagship_city'),
@@ -1190,7 +1058,7 @@ class FlagshipShipping extends CarrierModule
             "postal_code" => $address->postcode,
             "is_commercial" => Configuration::get('flagship_residential') ? false : true
         ];
-        $packages = $this->getPackages();
+        $packages = $this->getPackages(null, $products);
 
         $payment = [
             "payer" => "F"
@@ -1229,9 +1097,11 @@ class FlagshipShipping extends CarrierModule
         return $boxes;
     }
 
-    protected function getPackages($order = null) : array
+    protected function getPackages($order, array $products = []) : array
     {
-        $products = is_null($order) ? Context::getContext()->cart->getProducts() : $order->getProductsDetail();
+        if ($order !== null) {
+            $products = $order->getProductsDetail();
+        }
         $packages = [];
         $items = [];
         $boxes = $this->getBoxes();
@@ -1253,20 +1123,15 @@ class FlagshipShipping extends CarrierModule
             ];
         }
 
-        $token = Configuration::get('flagship_api_token');
-        $url = $this->getBaseUrl();
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_);
+        $flagship = $this->shopClient($order ? (int) $order->id_shop : null);
         $packingPayload = [
             'items' => $items,
             'boxes' => $boxes,
             'units' => "imperial"
         ];
 
-        $this->logger->logDebug("Packing payload: ".json_encode($packingPayload));
         $packings = $flagship->packingRequest($packingPayload);
-        if(empty($this->validateResponse($packings))) {
-            $this->logger->logError("Error packing items: $packings");
-            Cache::store('packagesCount', 0);
+        if (!$packings) {
             return [];
         }
         $packedItems = $this->getPackedItems($packings['packages']);
@@ -1283,15 +1148,7 @@ class FlagshipShipping extends CarrierModule
 
     protected function getPackedItems($packings) : array
     {
-        if ($packings == null) {
-            return [
-                'length' => 1,
-                'width' => 1,
-                'height' => 1,
-                'weight' => 1,
-                'description' => 'packed items'
-            ];
-        }
+        $packedItems = [];
 
         foreach ($packings as $packing) {
             $packedItems[] = [
@@ -1359,44 +1216,34 @@ class FlagshipShipping extends CarrierModule
         return Db::getInstance()->insert('flagship_shipping', $data);
     }
 
-    protected function getShipment(int $shipmentId) : array {
-        $token = Configuration::get('flagship_api_token');
-        $url = $this->getBaseUrl();
-        $flagship = new FlagshipApiClient($token, $url, 'Prestashop', _PS_VERSION_);
-        $shipment = $flagship->getShipmentById($shipmentId);
-        
-        return $this->validateResponse($shipment);
-    }
-
-    protected function validateResponse($response) {
-        if (is_string($response)) {
-            $this->logger->logError("Error response from Flagship API: ".$response);
-        
-            return [];
-        }
-        $this->logger->logInfo("API response from Flagship: ".json_encode($response));
-
-        return $response;   
+    protected function getShipment(int $shipmentId, int $shopId): array
+    {
+        $client = $this->shopClient($shopId);
+        return $client->getShipmentById($shipmentId);
     }
 
     protected function getTrackingUrl($shipment) : string {
-        $courier = $shipment['service']['courier_name'];
-        $trackingNumber = $shipment['tracking_number'];
+        $courier = $shipment['service']['courier_name'] ?? '';
+        $trackingNumber = $shipment['tracking_number'] ?? '';
+        if (!is_string($trackingNumber) || !is_string($courier)) {
+            return '';
+        }
+        $trackingNumber = rawurlencode($trackingNumber);
         switch ($courier) {
             case 'purolator':
                 $url = 'https://eshiponline.purolator.com/ShipOnline/Public/Track/TrackingDetails.aspx?pup=Y&pin='.$trackingNumber.'&lang=E';
                 break;
             case 'ups':
-                $url = 'http://wwwapps.ups.com/WebTracking/track?HTMLVersion=5.0&loc=en_CA&Requester=UPSHome&trackNums='.$trackingNumber.'&track.x=Track';
+                $url = 'https://wwwapps.ups.com/WebTracking/track?HTMLVersion=5.0&loc=en_CA&Requester=UPSHome&trackNums='.$trackingNumber.'&track.x=Track';
                 break;
             case 'gls':
                 $url = "https://gls-group.com/CA/en/send-and-receive/track-a-shipment/?match=$trackingNumber";
                 break;
             case 'dhl':
-                $url = 'http://www.dhl.com/en/express/tracking.html?AWB='.$trackingNumber.'&brand=DHL';
+                $url = 'https://www.dhl.com/en/express/tracking.html?AWB='.$trackingNumber.'&brand=DHL';
                 break;
             case 'fedex':
-                $url = 'http://www.fedex.com/Tracking?ascend_header=1&clienttype=dotcomreg&track=y&cntry_code=ca_english&language=english&tracknumbers='.$trackingNumber.'&action=1&language=null&cntry_code=ca_english';
+                $url = 'https://www.fedex.com/Tracking?ascend_header=1&clienttype=dotcomreg&track=y&cntry_code=ca_english&language=english&tracknumbers='.$trackingNumber.'&action=1&language=null&cntry_code=ca_english';
                 break;
             case 'canpar':
                 $url = 'https://www.canpar.com/en/track/TrackingAction.do?reference='.$trackingNumber.'&locale=en';

@@ -26,19 +26,37 @@
 <div class="panel">
 	<div class = "panel-heading"><i class="icon icon-archive"></i> Boxes (Units: {$units|escape:'htmlall':'UTF-8'})</div>
 	<div class="panel-body" id="flagship-boxes">
-    	{$boxes}
+        {foreach $boxes as $box}
+            <div class="flagship-box">
+                <button type="button" class="btn btn-default delete" data-box-id="{$box.id|escape:'html':'UTF-8'}" title="Delete box">
+                    <i class="icon icon-trash"></i>
+                </button>
+                <strong>{$box.model|escape:'html':'UTF-8'}</strong>
+                {$box.length|escape:'html':'UTF-8'} x {$box.width|escape:'html':'UTF-8'} x {$box.height|escape:'html':'UTF-8'}
+                Weight {$box.weight|escape:'html':'UTF-8'}
+                Max weight {$box.max_weight|escape:'html':'UTF-8'}
+            </div>
+        {foreachelse}
+            No boxes set
+        {/foreach}
     </div>
 </div>
 <script>
 $(document).on('click', '#flagship-boxes .delete', function(event) {
     event.preventDefault();
+    var row = $(this).closest('.flagship-box');
     $.post("{$flagshipAdminUrl|escape:'javascript'}", {
         ajax: 1,
         action: 'deleteBox',
         token: "{$flagshipToken|escape:'javascript'}",
-        box_id: $(this).parent().attr('id')
-    }).done(function(response) {
-        $('#flagship-boxes').html(response);
+        box_id: $(this).data('box-id')
+    }, 'json').done(function(response) {
+        if (response.deleted) {
+            row.remove();
+        }
+        if (!$('#flagship-boxes .flagship-box').length) {
+            $('#flagship-boxes').text('No boxes set');
+        }
     }).fail(function() {
         alert('Unable to delete this box.');
     });

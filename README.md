@@ -7,7 +7,7 @@ NOTE: FlagShip for Prestashop requires you to increase PHP upload_max_filesize t
 
 # Requirements
 
-FlagShip 2.x requires PHP 8.0 or newer with cURL and JSON, plus a compatible PrestaShop installation. Use a PHP version supported by your PrestaShop release. The module uses PrestaShop's database, logging and Smarty services and the bundled FlagShip API client. No separate Composer installation is required.
+FlagShip 2.x requires PHP 8.0 or newer with cURL, JSON and OpenSSL with AES-256-GCM support, plus a compatible PrestaShop installation. Use a PHP version supported by your PrestaShop release. The module uses PrestaShop's database, logging and Smarty services and the bundled FlagShip API client. No separate Composer installation is required.
 
 | Prestashop     | PHP  | Flagship-for-prestshop |
 |----------------|----- |------------------------|
@@ -48,6 +48,20 @@ Search for Flagship and click on install.
 ## Upgrading
 
 Replace all module files, including the two retired entry points, and clear the PrestaShop cache. Shipment changes and box deletion now go through the AdminFlagshipShipping controller. Employees need access to that controller and permission to edit orders or configure the module, respectively.
+
+### Credentials and logs
+
+New and rotated API tokens use OpenSSL AES-256-GCM. Sodium is optional. To migrate an existing Sodium-encrypted token, save the FlagShip settings once in each applicable shop scope while Sodium is still available. If Sodium has already been removed, re-enter the token and save before using FlagShip. Unreadable encrypted tokens are never sent to the API. Existing plaintext tokens continue to work and are encrypted on the next successful save.
+
+Keep the PrestaShop cookie key secure and backed up separately from the database. If that key changes, re-enter the API token.
+
+Leave the password field blank to retain the existing token. To rotate it, enter the new token, save and verify the configuration before revoking the old token with FlagShip. Switching between live and test requires a token for the selected environment.
+
+The module records API failures in PrestaShop logs using only the operation and HTTP status. Restrict log access and apply your retention policy to any older `var/logs/flagship.log` files, which may contain customer data.
+
+### Input requirements
+
+Use positive whole numbers for box dimensions and weights between 0.01 and 99.99 in the configured units. The maximum weight must cover the box weight. Handling fees and percentage markups accept nonnegative numbers with up to two decimal places.
 
 ## Building the release ZIP
 

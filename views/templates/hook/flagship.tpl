@@ -32,17 +32,17 @@
 		{if !empty($trackingNumber) }
 			Tracking Number: {$trackingNumber|escape:'htmlall':'UTF-8'}
 			<br/>
-			<a class="btn btn-default" href="{$trackingUrl|escape:'htmlall':'UTF-8'}" target="_blank" class="shipmentLink">
+			<a class="btn btn-default" href="{$trackingUrl|escape:'htmlall':'UTF-8'}" target="_blank" rel="noopener noreferrer" class="shipmentLink">
 				Track your shipment
 			</a>
 		{else}
 		<span class="success font-weight-bold">FlagShip Shipment: </span>
-		<a href="{$url|escape:'htmlall':'UTF-8'}" target="_blank" class="shipmentLink">
+		<a href="{$url|escape:'htmlall':'UTF-8'}" target="_blank" rel="noopener noreferrer" class="shipmentLink">
 		{$shipmentFlag|escape:'htmlall':'UTF-8'}
 		</a>
 		<br/>
 		<a class="btn btn-default send_to_flagship" id="update_shipment">Update Shipment</a>
-		<a class="btn btn-default convert" id="convert_shipment" href="{$url|escape:'htmlall':'UTF-8'}" target="_blank">Convert Shipment</a>
+		<a class="btn btn-default convert" id="convert_shipment" href="{$url|escape:'htmlall':'UTF-8'}" target="_blank" rel="noopener noreferrer">Convert Shipment</a>
 		{/if}
 	{else}
 		
@@ -63,11 +63,10 @@ $(document).on('click', '.send_to_flagship', function(event) {
         token: "{$flagshipToken|escape:'javascript'}",
         order_id: "{$orderId|escape:'javascript'}",
         action: this.id === 'update_shipment' ? 'update' : 'prepare'
-    }).done(function(response) {
-        $('#flagship-response').html(response);
-        if ($('#flagship-response .alert-success').length) {
-            $('#send_to_flagship').hide();
-        }
+    }, 'json').done(function(response) {
+        var message = button.is('#update_shipment') ? 'Updated shipment ' : 'Prepared shipment ';
+        $('#flagship-response').text(message + response.shipmentId);
+        $('#send_to_flagship').hide();
     }).fail(function() {
         $('#flagship-response').text('Unable to save this shipment.');
     }).always(function() {

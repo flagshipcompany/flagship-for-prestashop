@@ -17,6 +17,12 @@ jobs:
             zricethezav/gitleaks:v8.24.2 dir /src --redact --no-banner
       - name: Check PHP syntax
         run: git ls-files -z '*.php' | xargs -0 -n1 php -l
+      - name: Run module regression tests
+        run: |
+          php tests/security.php
+          php -d disable_functions=sodium_crypto_secretbox,sodium_crypto_secretbox_open tests/security.php
+          php tests/authorization.php
+          php tests/shipping_rates.php
       - name: Verify the release archive matches the source
         run: |
           python3 scripts/package.py

@@ -6,110 +6,165 @@ if (!defined('_PS_VERSION_')) {
 
 class FlagshipApiClient
 {
-
     public function __construct(
         protected string $token,
-        protected string $baseUrl,
-        protected string $storeName = '',
-        protected string $platformVersion = ''
-    ){
+        protected string $baseUrl
+    ) {
     }
 
-    public function getAvailableServices()
+    public function getAvailableServices(): array
     {
-        $response = $this->doRequest('GET', '/ship/available_services');
-        return $response['response'];
-        
+        $groups = $this->request('GET', '/ship/available_services');
+        $valid = fn($services, $courier) => $this->validServices((string) $courier, $services);
+        $checked = array_filter($groups, $valid, ARRAY_FILTER_USE_BOTH);
+        return $checked === $groups ? array_filter($groups) : [];
     }
 
-    public function validateToken(string $token): bool
+    protected function validServices(string $courier, $services): bool
     {
-        $response = $this->doRequest('GET', "/check-token", ['token' => $token]);
-        
-        return $response['http_code'] === 200;
+        if (!is_array($services) || !preg_match('/^[a-zA-Z0-9 _-]+$/D', $courier)) {
+            return false;
+        }
+
+        $valid = fn($service) => is_string($service['courier_description'] ?? null)
+            && trim($service['courier_description']) !== ''
+            && !preg_match('/[<>[:cntrl:]]/', $service['courier_description']);
+        return array_filter($services, $valid) === $services;
     }
 
-    public function createQuote(array $payload)
+    public function validateToken(): bool
     {
-        $response = $this->doRequest('POST', '/ship/rates', ['payload' => $payload]);
-        return $response['response'];
-        
+        return $this->request('GET', '/check-token') === ['valid' => true];
     }
 
-    public function prepareShipment(array $payload)
+    public function createQuote(array $payload): array
     {
-        
-        $response = $this->doRequest('POST', '/ship/prepare', ['payload' => $payload]);
-        return $response['response'];
-            
+        return $this->request('POST', '/ship/rates', $payload);
     }
 
-    public function updateShipment(int $shipmentId, array $payload)
+    public function prepareShipment(array $payload): array
     {
-        
-        $response = $this->doRequest('PUT', "/ship/shipments/{$shipmentId}", ['payload' => $payload]);
-        return $response['response'];
-        
+        return $this->shipment($this->request('POST', '/ship/prepare', $payload));
     }
 
-    public function getShipmentById(int $shipmentId)
+    public function updateShipment(int $shipmentId, array $payload): array
     {
-        
-        $response = $this->doRequest('GET', "/ship/shipments/{$shipmentId}");
-        return $response['response'];
-        
+        $result = $this->request('PUT', '/ship/shipments/'.$shipmentId, $payload);
+        return $this->shipment($result, $shipmentId);
     }
 
-    public function packingRequest($payload)
+    public function getShipmentById(int $shipmentId): array
     {
-        $response = $this->doRequest('POST', '/ship/packing', ['payload' => $payload]);
-        return $response['response'];
-     
+        $result = $this->request('GET', '/ship/shipments/'.$shipmentId);
+        return $this->shipment($result, $shipmentId);
     }
 
-    protected function doRequest($method, $path, $data = [])
+    protected function shipment(array $result, ?int $expectedId = null): array
     {
-        $url = $this->baseUrl.$path;
-        $token = !empty($data['token']) ? $data['token'] : $this->token;
-        $curl = curl_init();
+        $id = filter_var($result['id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$id || $id < 1 || ($expectedId !== null && $id !== $expectedId)) {
+            return [];
+        }
 
-        $headers = [
-            'X-Smartship-Token: '.$token,
-        ];
+        $result['id'] = $id;
+        return $result;
+    }
 
+    public function packingRequest(array $payload): array
+    {
+        $result = $this->request('POST', '/ship/packing', $payload);
+        $packages = $result['packages'] ?? null;
+        if (!is_array($packages) || !$packages) {
+            return [];
+        }
+
+        return array_filter($packages, [$this, 'validPackage']) === $packages ? $result : [];
+    }
+
+    protected function validPackage($package): bool
+    {
+        if (!is_string($package['box_model'] ?? null)) {
+            return false;
+        }
+
+        $dimensions = array_intersect_key($package, array_flip(['length', 'width', 'height', 'weight']));
+        $positive = fn($value) => is_numeric($value) && is_finite((float) $value) && $value > 0;
+        return count(array_filter($dimensions, $positive)) === 4;
+    }
+
+    protected function request(string $method, string $path, ?array $payload = null): array
+    {
+        if (!in_array($this->baseUrl, [SMARTSHIP_API_URL, SMARTSHIP_TEST_API_URL], true)) {
+            return [];
+        }
+        if (!preg_match('/^[!-~]+$/D', $this->token)) {
+            return [];
+        }
+
+        $options = $this->options($method, $path, $payload);
+        if (!$options) {
+            return [];
+        }
+
+        [$status, $body] = $this->send($options);
+        if ($status < 200 || $status >= 300 || !is_string($body)) {
+            return $this->failure($method, $path, $status);
+        }
+
+        $data = json_decode($body, true);
+        if ($path === '/check-token') {
+            return ['valid' => $status === 200 && is_array($data) && isset($data['content'])
+                && $data['content'] !== false && empty($data['error'])];
+        }
+        if (!is_array($data['content'] ?? null)) {
+            return $this->failure($method, $path, $status);
+        }
+
+        return $data['content'];
+    }
+
+    protected function options(string $method, string $path, ?array $payload): array
+    {
         $options = [
-            CURLOPT_URL => $url,
+            CURLOPT_URL => $this->baseUrl.$path,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_ENCODING => '',
-            CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 0,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 20,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => ['X-Smartship-Token: '.$this->token, 'Accept: application/json'],
         ];
-
-        if(!empty($data['payload'])) {
-            $headers[] = 'Content-Type: application/json';
-            $options[CURLOPT_POSTFIELDS] = json_encode($data['payload'], 
-                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($payload === null) {
+            return $options;
         }
 
-        $options[CURLOPT_HTTPHEADER] = $headers;
-        curl_setopt_array($curl, $options);
+        $body = json_encode($payload);
+        if ($body === false) {
+            return [];
+        }
+
+        $options[CURLOPT_HTTPHEADER][] = 'Content-Type: application/json';
+        $options[CURLOPT_POSTFIELDS] = $body;
+        return $options;
+    }
+
+    protected function send(array $options): array
+    {
+        $curl = curl_init();
+        if (!$curl || !curl_setopt_array($curl, $options)) {
+            return [0, false];
+        }
+
         $body = curl_exec($curl);
-        $errno = curl_errno($curl);
-        $error = curl_error($curl);
-        $httpStatus = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
+        return [(int) curl_getinfo($curl, CURLINFO_HTTP_CODE), $body];
+    }
 
-        if ($errno !== 0 || ($body === false && $httpStatus >= 400)) {
-            echo $error;
-            return $error;
-        }
-        
-        return [
-            'response' => !empty($body) ? json_decode($body, true)['content'] : [],
-            'http_code' => $httpStatus
-        ];
+    protected function failure(string $method, string $path, int $status): array
+    {
+        // The paths are internal constants or numeric shipment IDs. Never log headers or bodies.
+        PrestaShopLogger::addLog("FlagShip $method $path failed (HTTP $status)", 3);
+        return [];
     }
 }

@@ -47,14 +47,22 @@ class AdminFlagshipShippingController extends ModuleAdminController
 
         $action = $_POST['action'] ?? '';
         if ($action === 'deleteBox') {
-            exit($this->deleteBox());
+            $this->deleteBox();
+            $this->respond(['deleted' => true]);
         }
 
         if (!in_array($action, ['prepare', 'update'], true)) {
             $this->reject(400);
         }
 
-        exit($this->processShipment($action));
+        $shipmentId = $this->processShipment($action);
+        $this->respond(['shipmentId' => $shipmentId]);
+    }
+
+    protected function respond(array $result): void
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        exit(json_encode($result));
     }
 
     protected function reject(int $status): void
@@ -73,9 +81,9 @@ class AdminFlagshipShippingController extends ModuleAdminController
         return $id;
     }
 
-    protected function deleteBox(): string
+    protected function deleteBox(): void
     {
-        if (!$this->module->getPermission('configure')) {
+        if (!$this->module->canConfigure()) {
             $this->reject(403);
         }
 
@@ -83,38 +91,20 @@ class AdminFlagshipShippingController extends ModuleAdminController
         if (!Db::getInstance()->delete('flagship_boxes', 'id = '.$id)) {
             $this->reject(500);
         }
-
-        return '<div class="alert alert-success">Box deleted.</div>'.$this->module->getBoxesString();
     }
 
-    protected function processShipment(string $action): string
+    protected function processShipment(string $action): int
     {
-        $employee = $this->context->employee;
-        $rights = Profile::getProfileAccess($employee->id_profile, Tab::getIdFromClassName('AdminOrders'));
-        if (empty($rights['edit'])) {
+        $order = new Order($this->positiveId('order_id'));
+        if (!$this->module->canManageOrder($order)) {
             $this->reject(403);
         }
 
-        $orderId = $this->positiveId('order_id');
-        $order = new Order($orderId);
-        if (!Validate::isLoadedObject($order) || !$employee->hasAuthOnShop($order->id_shop)) {
-            $this->reject(404);
-        }
-
-        if (!in_array((int) $order->id_shop, Shop::getContextListShopID(), false)) {
-            $this->reject(403);
-        }
-
-        $token = Configuration::get('flagship_api_token', null, null, $order->id_shop);
-        if ($action === 'prepare') {
-            return $this->module->prepareShipment($token, $orderId);
-        }
-
-        $shipmentId = $this->module->getShipmentId($orderId);
+        $shipmentId = $this->module->saveShipment($order, $action === 'update');
         if (!$shipmentId) {
-            $this->reject(409);
+            $this->reject(502);
         }
 
-        return $this->module->updateShipment($token, $orderId, $shipmentId);
+        return $shipmentId;
     }
 }
